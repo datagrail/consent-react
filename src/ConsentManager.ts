@@ -364,7 +364,9 @@ export function clearUserIdentifier(): void {
  *
  * Persists the flag on the device (`getCcpaOptout()` reads it back). It does NOT change any
  * category preference, does not count as a consent choice for `needsConsent()` /
- * `hasUserConsent()`, and does not fire the consent-changed listener.
+ * `hasUserConsent()`, and does not fire the consent-changed listener. One exception: when its
+ * write-through's category write comes back with `stale_categories`, those categories take the
+ * record's newer value locally and the listener fires once (TRUST-3407).
  *
  * Cross-device write-through: pass `sync` with the logged-in user's identifier and credentials and
  * the flag is written to their Universal Consent record as a CCPA-only write dated at the call,
@@ -503,7 +505,7 @@ async function sendCcpaOptout(send: {
   }
   const categoriesDecidedAt = storageService!.loadDecisionTs();
   if (send.withCategories && categoriesDecidedAt !== null) {
-    await universalConsentService!.save(
+    const categoryWrite = await universalConsentService!.save(
       currentConfig!,
       send.identifier,
       // The RAW choice: when local state is still an adopted record's signal-reconciled view,
@@ -514,6 +516,17 @@ async function sendCcpaOptout(send: {
       send.getSignature,
       categoriesDecidedAt,
     );
+    if (!opIsCurrent(send.op)) {
+      return 'not-sent';
+    }
+    await settleStaleCategories({
+      identifier: send.identifier,
+      apiKey: send.apiKey,
+      staleCategories: categoryWrite.staleCategories,
+      writtenDecisionTs: categoriesDecidedAt,
+      trackingSignal: readTrackingSignal(),
+      isCurrent: () => opIsCurrent(send.op),
+    });
     if (!opIsCurrent(send.op)) {
       return 'not-sent';
     }
@@ -540,6 +553,102 @@ async function sendCcpaOptout(send: {
   }
   await settleStaleCcpaOptout(send);
   return 'stale';
+}
+
+/**
+ * A category write came back with `stale_categories` (TRUST-3407): another device decided those
+ * categories after the written choice, and the edge kept its newer values. The record is right; this
+ * device's view is not. Read the record back and patch exactly those categories in local state with
+ * the record's value, then tell listeners once. Every other category keeps the value it has now.
+ *
+ * A patched category is seen through the same suppression as the rest of the view: off when the
+ * record carries GPC, when this device's tracking signal suppresses, or when local state already
+ * suppressed it (its raw value was on and the view showed it off, e.g. a host-supplied `denied`
+ * signal). A record with GPC also turns every other non-essential category off, as any adopt would.
+ * The raw map (what a later write sends) takes the record's raw value for the patched categories.
+ *
+ * Always a fresh read, guarded like the CCPA settle: nothing is read or applied when `isCurrent()`
+ * does not hold (logout, reset, identity switch), and nothing is applied over a newer local
+ * category choice (the stored decision time is no longer `writtenDecisionTs`), or when the read
+ * fails or finds no category choice. In those cases the next re-sync adopts the record, which is
+ * newer by then.
+ *
+ * Resolves the read record's decision time (`null` when nothing usable was read), so a login can
+ * floor the new identity on it.
+ */
+async function settleStaleCategories(settle: {
+  identifier: string;
+  apiKey: string;
+  staleCategories: string[];
+  writtenDecisionTs: number | null;
+  trackingSignal: ATTStatus;
+  isCurrent: () => boolean;
+}): Promise<number | null> {
+  if (settle.staleCategories.length === 0 || !settle.isCurrent()) {
+    return null;
+  }
+  let record: UniversalConsentRecord | null;
+  try {
+    record = await universalConsentService!.get(currentConfig!, settle.identifier, settle.apiKey);
+  } catch {
+    return null;
+  }
+  if (!settle.isCurrent() || !record?.consentPreferences) {
+    return null;
+  }
+  // A choice made from now on must order after every register this record holds (TRUST-3225).
+  const readRecordTs = recordDecisionTs(record.updatedAt);
+  if (readRecordTs !== null) {
+    storageService!.raiseUcDecisionFloor(readRecordTs);
+    storageService!.raiseCcpaDecisionFloor(readRecordTs);
+  }
+  const localChoice = storageService!.loadPreferences();
+  if (localChoice === null || storageService!.loadDecisionTs() !== settle.writtenDecisionTs) {
+    return readRecordTs;
+  }
+  const recordRaw = booleanEntries(record.consentPreferences.cookieOptions ?? {});
+  const raw = rawLocalChoice(localChoice);
+  const essentialKeys = new Set(ConsentResolver.getEssentialCategories(currentConfig!));
+  const signalSuppresses = record.gpc || signalSuppressesNonEssential(settle.trackingSignal);
+  const view = new Map(localChoice.cookieOptions.map((o) => [o.gtmKey, o.isEnabled]));
+  let changed = false;
+  const set = (key: string, isEnabled: boolean): void => {
+    if (view.get(key) !== isEnabled) {
+      view.set(key, isEnabled);
+      changed = true;
+    }
+  };
+  for (const key of settle.staleCategories) {
+    const recordValue = recordRaw[key];
+    if (typeof recordValue !== 'boolean' || essentialKeys.has(key)) {
+      continue;
+    }
+    const locallySuppressed = raw[key] === true && view.get(key) === false;
+    if (raw[key] !== recordValue) {
+      raw[key] = recordValue;
+      changed = true;
+    }
+    set(key, recordValue && !signalSuppresses && !locallySuppressed);
+  }
+  if (record.gpc) {
+    for (const key of [...view.keys()]) {
+      if (!essentialKeys.has(key)) {
+        set(key, false);
+      }
+    }
+  }
+  if (!changed) {
+    return readRecordTs;
+  }
+  const preferences: ConsentPreferences = {
+    isCustomised: localChoice.isCustomised,
+    cookieOptions: [...view].map(([gtmKey, isEnabled]) => ({ gtmKey, isEnabled })),
+  };
+  // Stored with the raw map it is a view of, so a later write-through sends the record's value for
+  // the patched categories, not the suppressed view.
+  storageService!.savePreferences(preferences, raw);
+  eventEmitter.emit(preferences);
+  return readRecordTs;
 }
 
 /**
@@ -1307,7 +1416,8 @@ async function syncIdentity(
     // decision, but a re-sync only writes through when the local choice is NEWER than that record,
     // so local reads must show the choice being written, not the older record (which could re-enable
     // a category the user just turned off here). Same outcome as web and iOS. The read did not emit
-    // the older record, so this is the only state listeners hear about.
+    // the older record, so listeners hear this state first; a stale_categories answer to the write
+    // below is the only thing that can tell them about another (TRUST-3407).
     if (rawFromRecord !== null) {
       // isCustomised is the local choice's own (acceptAll/rejectAll store false), matching the write.
       eventEmitter.emit(
@@ -1322,7 +1432,7 @@ async function syncIdentity(
 
     // Dated at the TRUE time of the local choice (TRUST-3225); the service dates an unknown one (a
     // choice stored before decision times were recorded) at the request time, as the edge would.
-    await universalConsentService!.save(
+    const written = await universalConsentService!.save(
       currentConfig!,
       identifier,
       universalPrefs,
@@ -1347,6 +1457,23 @@ async function syncIdentity(
       } else if (decision.flushPendingCcpa) {
         await flushPendingCcpaOptout();
       }
+    }
+    // Another device decided some categories after this choice (TRUST-3407): the edge kept them, so
+    // local reads take the record's value for those before the call resolves. Stopped by a logout
+    // or by another setUserIdentifier binding the device meanwhile.
+    const bindingAtSettle = storageService!.loadBoundUserHash();
+    const settledRecordTs = await settleStaleCategories({
+      identifier,
+      apiKey,
+      staleCategories: written.staleCategories,
+      writtenDecisionTs: localDecisionTs,
+      trackingSignal,
+      isCurrent: () =>
+        identityEpoch === epochAtEntry && storageService?.loadBoundUserHash() === bindingAtSettle,
+    });
+    // A login floors the new identity on every record time it saw, the read-back's too.
+    if (loginFloor !== null) {
+      loginFloor.ts = laterTs(loginFloor.ts, settledRecordTs);
     }
   } else if (decision.kind === 'flushCcpa') {
     // The adopted record is what local state settles on; tell listeners once, before the flush.

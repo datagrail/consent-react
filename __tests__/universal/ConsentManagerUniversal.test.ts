@@ -2354,6 +2354,169 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 301);
       });
     });
+
+    describe('categories the edge rejects as stale after a write (TRUST-3407)', () => {
+      const staleMarketing = () =>
+        response(200, JSON.stringify({ stale_categories: ['dg-category-marketing'] }));
+
+      it('a re-sync write-through adopts the record value for a stale category before resolving', async () => {
+        // This device granted marketing at T0+60, after the record it last saw (T0). Another device
+        // revokes marketing at T0+100, between this re-sync's GET and its POST.
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        const listener = jest.fn();
+        onConsentChanged(listener);
+        const fetchMock = stubUcFetch(
+          recordAt(T0, true),
+          staleMarketing(),
+          recordAt(T0 + 100, false),
+        );
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(ucPosts(fetchMock)).toHaveLength(1);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        // The rest of the written choice stands.
+        expect(isCategoryEnabled('dg-category-performance')).toBe(true);
+        const last = listener.mock.calls[listener.mock.calls.length - 1][0] as ConsentPreferences;
+        expect(
+          last.cookieOptions.find((o) => o.gtmKey === 'dg-category-marketing')?.isEnabled,
+        ).toBe(false);
+        // Once for the written choice (before the POST), once for the settled one.
+        expect(listener).toHaveBeenCalledTimes(2);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+      });
+
+      it('leaves the written choice when the read-back fails; the call still resolves', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        stubUcFetch(recordAt(T0, true), staleMarketing(), response(500, ''));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+      });
+
+      it('setCcpaOptout adopts the record value for a category its category write was stale on', async () => {
+        await boundDeviceWithChoiceAt(T0, true, gatedConfig());
+        setNow(T0 + 120);
+        const fetchMock = stubUcFetch(staleMarketing(), recordAt(T0 + 100, false));
+
+        await expect(
+          setCcpaOptout(true, { identifier: ID, apiKey: API_KEY, getSignature }),
+        ).resolves.toBe(true);
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        expect(ccpaWrites(fetchMock).map((body) => body.ccpa_optout)).toEqual([true]);
+      });
+
+      /** Serve `before` in order, then run `during` as the read-back is answered with `readBack`. */
+      function stubWithReadBack(
+        before: ReturnType<typeof response>[],
+        readBack: ReturnType<typeof response>,
+        during: () => void,
+      ) {
+        const mock = jest.fn();
+        for (const r of before) mock.mockResolvedValueOnce(r);
+        mock.mockImplementationOnce(async () => {
+          during();
+          return readBack;
+        });
+        mock.mockResolvedValue(response(200, ''));
+        global.fetch = mock;
+        return mock;
+      }
+
+      it('a choice made during the read-back wins over the record', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        stubWithReadBack([recordAt(T0, true), staleMarketing()], recordAt(T0 + 100, false), () => {
+          void savePreferences(explicitChoice(true));
+        });
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+      });
+
+      it('another identity bound during the read-back gets nothing from it', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        stubWithReadBack([recordAt(T0, true), staleMarketing()], recordAt(T0 + 100, false), () =>
+          bindDeviceTo('d'.repeat(64)),
+        );
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+      });
+
+      it('a logout during the read-back applies nothing and stops the CCPA write', async () => {
+        await boundDeviceWithChoiceAt(T0, true, gatedConfig());
+        setNow(T0 + 120);
+        const fetchMock = stubWithReadBack([staleMarketing()], recordAt(T0 + 100, false), () =>
+          clearUserIdentifier(),
+        );
+
+        await expect(
+          setCcpaOptout(true, { identifier: ID, apiKey: API_KEY, getSignature }),
+        ).resolves.toBe(false);
+
+        expect(ccpaWrites(fetchMock)).toHaveLength(0);
+        expect(hasUserConsent()).toBe(false);
+      });
+
+      it('a read-back record with GPC keeps every non-essential category off locally', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        stubUcFetch(
+          recordAt(T0, true),
+          staleMarketing(),
+          found({ gpc: true, updated_at: iso(T0 + 100) }),
+        );
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        expect(isCategoryEnabled('dg-category-performance')).toBe(false);
+        expect(isCategoryEnabled('dg-category-essential')).toBe(true);
+      });
+
+      it('keeps a suppression already shown locally (a host-supplied denied signal)', async () => {
+        // An adopt seen through a host-supplied denied signal: performance is on in the record, off
+        // in the view. This device's own signal reads notDetermined.
+        await boundDeviceWithChoiceAt(T0 - 100, true, gatedConfig());
+        stubUcFetch(recordAt(T0 - 50, true));
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature, trackingSignal: 'denied' });
+        expect(isCategoryEnabled('dg-category-performance')).toBe(false);
+
+        // Another device revoked marketing; performance is untouched and must stay suppressed.
+        stubUcFetch(staleMarketing(), recordAt(T0, false));
+        await setCcpaOptout(true, { identifier: ID, apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-performance')).toBe(false);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+      });
+
+      it("a login floors the new identity on the read-back record's time", async () => {
+        setNow(T0 - 100);
+        mockFetchSequence(universalConfigJson, response(200, ''));
+        await initUniversal();
+        await savePreferences(explicitChoice(true));
+        setNow(T0);
+        // The login misses and creates the record; another device wrote it meanwhile, at T0+200
+        // by its clock.
+        stubUcFetch(notFound(), staleMarketing(), recordAt(T0 + 200, false));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+        await rejectAll();
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 201);
+      });
+    });
   });
 
   describe('ccpa_optout (TRUST-2591)', () => {

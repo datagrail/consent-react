@@ -534,7 +534,7 @@ describe('UniversalConsentService', () => {
         // An unknown local time: the request time stands in, and the hook gets that, not null.
         await expect(
           hooked.save(config, 'uc-user-7f3a9c', prefs, 'api-key-123', null, undefined, null),
-        ).resolves.toEqual({ staleFields: [], decisionTs: 1_700_000_500 });
+        ).resolves.toEqual({ staleFields: [], staleCategories: [], decisionTs: 1_700_000_500 });
         await hooked.save(
           config,
           'uc-user-7f3a9c',
@@ -581,6 +581,29 @@ describe('UniversalConsentService', () => {
       });
     });
 
+    it('parses stale_fields and stale_categories from a 200 write response (TRUST-3407)', async () => {
+      mockFetch(
+        200,
+        JSON.stringify({
+          stale_fields: ['ccpa_optout'],
+          stale_categories: ['dg-category-marketing', 7],
+        }),
+      );
+
+      const result = await service.save(
+        config,
+        'uc-user-7f3a9c',
+        prefs,
+        'api-key-123',
+        null,
+        undefined,
+        1_700_000_100,
+      );
+
+      expect(result.staleFields).toEqual(['ccpa_optout']);
+      expect(result.staleCategories).toEqual(['dg-category-marketing']);
+    });
+
     it('saveCcpaOptout sends a CCPA-only body dated at the choice', async () => {
       const fetchMock = mockFetch(200, '');
       config.universalConsent = { enabled: true, syncOptout: true };
@@ -590,7 +613,7 @@ describe('UniversalConsentService', () => {
           ccpaOptout: true,
           decisionTs: 1_700_000_000,
         }),
-      ).resolves.toEqual({ staleFields: [], decisionTs: 1_700_000_000 });
+      ).resolves.toEqual({ staleFields: [], staleCategories: [], decisionTs: 1_700_000_000 });
 
       const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body);
       expect(body).toEqual({
