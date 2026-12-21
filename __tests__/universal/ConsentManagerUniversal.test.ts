@@ -49,6 +49,7 @@ import {
   rejectAll,
   decideIdentityBind,
   saveTrackingAuthorizationPreferences,
+  retryPendingRequests,
 } from '../../src/ConsentManager';
 import { StorageService } from '../../src/storage/StorageService';
 import { ConfigService } from '../../src/config/ConfigService';
@@ -327,6 +328,26 @@ describe('ConsentManager — Universal Consent', () => {
         expect(url.startsWith('https://cdn.example.com/')).toBe(true);
       }
       expect(urlsOf(mock).some((url) => url.includes('evil.example'))).toBe(false);
+    });
+
+    it('never replays an offline-queued request to another host', async () => {
+      const queued = (url: string) => ({
+        id: `POST:${url}:x`,
+        options: { url, method: 'POST', body: '{}' },
+        queuedAt: '2026-01-01T00:00:00.000Z',
+        endpoint: '/save_preferences',
+      });
+      new StorageService().savePendingEvents([
+        queued('https://evil.example/save_preferences'),
+        queued('https://cdn.example.com/save_preferences'),
+      ]);
+      const mock = mockFetchSequence(universalConfigJson);
+
+      await initUniversal(); // drains the queue in the background
+      await retryPendingRequests();
+
+      expect(urlsOf(mock).some((url) => url.includes('evil.example'))).toBe(false);
+      expect(urlsOf(mock)).toContain('https://cdn.example.com/save_preferences');
     });
 
     it('does not follow a bad privacyDomain from a cached config', async () => {

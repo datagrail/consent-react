@@ -62,7 +62,7 @@ describe('OfflineQueue', () => {
 
   describe('drain', () => {
     it('should return zeros when queue is empty', async () => {
-      const result = await queue.drain();
+      const result = await queue.drain('api.example.com');
       expect(result).toEqual({ success: 0, failed: 0 });
     });
 
@@ -77,7 +77,7 @@ describe('OfflineQueue', () => {
       queue.enqueue({ url: 'https://api.example.com/save', method: 'POST', body: '{}' }, '/save');
       queue.enqueue({ url: 'https://api.example.com/open', method: 'GET' }, '/open');
 
-      const result = await queue.drain();
+      const result = await queue.drain('api.example.com');
       expect(result).toEqual({ success: 2, failed: 0 });
       expect(queue.getPendingCount()).toBe(0);
     });
@@ -93,8 +93,12 @@ describe('OfflineQueue', () => {
       queue.enqueue({ url: 'https://api.example.com.evil.example/save', method: 'POST', body: '{}' }, '/save');
       queue.enqueue({ url: 'https://api.example.com/save', method: 'POST', body: '{}' }, '/save');
 
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
       const result = await queue.drain('api.example.com');
 
+      expect(warn).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
       expect(global.fetch).toHaveBeenCalledTimes(1);
       expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe('https://api.example.com/save');
       expect(result).toEqual({ success: 1, failed: 0 });
@@ -111,7 +115,7 @@ describe('OfflineQueue', () => {
 
       queue.enqueue({ url: 'https://api.example.com/save', method: 'POST', body: '{}' }, '/save');
 
-      const result = await queue.drain();
+      const result = await queue.drain('api.example.com');
       expect(result).toEqual({ success: 0, failed: 1 });
       expect(queue.getPendingCount()).toBe(1);
     });
@@ -126,7 +130,7 @@ describe('OfflineQueue', () => {
 
       queue.enqueue({ url: 'https://api.example.com/save', method: 'POST', body: '{}' }, '/save');
 
-      const result = await queue.drain();
+      const result = await queue.drain('api.example.com');
       expect(result).toEqual({ success: 1, failed: 0 });
       expect(queue.getPendingCount()).toBe(0);
     });
@@ -136,7 +140,7 @@ describe('OfflineQueue', () => {
 
       queue.enqueue({ url: 'https://api.example.com/save', method: 'POST', body: '{}' }, '/save');
 
-      const result = await queue.drain();
+      const result = await queue.drain('api.example.com');
       expect(result).toEqual({ success: 0, failed: 1 });
       expect(queue.getPendingCount()).toBe(1);
     });
@@ -157,7 +161,7 @@ describe('OfflineQueue', () => {
       queue.enqueue({ url: 'https://api.example.com/second', method: 'GET' }, '/second');
       queue.enqueue({ url: 'https://api.example.com/third', method: 'GET' }, '/third');
 
-      await queue.drain();
+      await queue.drain('api.example.com');
 
       expect(callOrder).toEqual([
         'https://api.example.com/first',
@@ -190,7 +194,7 @@ describe('OfflineQueue', () => {
         headers: { forEach: (cb: (v: string, k: string) => void) => mockHeaders.forEach((v, k) => cb(v, k)) },
       });
 
-      await expect(queue.drain()).resolves.toEqual({ success: 1, failed: 0 });
+      await expect(queue.drain('api.example.com')).resolves.toEqual({ success: 1, failed: 0 });
       expect(queue.getPendingCount()).toBe(0);
     });
   });
