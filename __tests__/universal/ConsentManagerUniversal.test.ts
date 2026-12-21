@@ -1953,6 +1953,20 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 30);
       });
 
+      it('an unchanged choice stamped with an older updated_at is not re-sent after upgrading', async () => {
+        // An older SDK stamped this choice with the record's updated_at (T0+60, moved by a
+        // CCPA-only write), which is newer than the record's category time (T0). The map equals
+        // the record's, so there is nothing to send.
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        const fetchMock = stubUcFetch(recordWithCategoryTimes(T0 + 60, true, T0));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(ucPosts(fetchMock)).toHaveLength(0);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+      });
+
       it('with no decision_ts_by_category (older edge), updated_at decides as before', async () => {
         await boundDeviceWithChoiceAt(T0 + 60, false);
         setNow(T0 + 120);
@@ -3410,7 +3424,8 @@ describe('ConsentManager — Universal Consent', () => {
           response(200, ''),
           found({ ccpa_optout: false, updated_at: '2026-01-01T00:00:00Z' }),
         );
-        await savePreferences(explicitChoice(true));
+        // Differs from the record (marketing on there): an equal map is not re-sent (TRUST-3364).
+        await savePreferences(explicitChoice(false));
         bindDeviceTo(USER_HASH);
         // No `sync`: the choice cannot write through now, so it is pending.
         await setCcpaOptout(true);

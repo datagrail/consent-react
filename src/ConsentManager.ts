@@ -926,6 +926,13 @@ interface IdentityBindInput {
    * `false` when either is unknown or they tie.
    */
   localIsNewerThanRecord: boolean;
+  /**
+   * The local raw choice equals the found record's raw map (TRUST-3364 review): nothing to send.
+   * A choice an older SDK stamped with the record's updated_at (which a CCPA-only write moves) reads
+   * as newer than the category time after upgrading; re-sending it would only lift the record's
+   * category times. Absent means `false`.
+   */
+  localMatchesRecord?: boolean;
   /** The record's stored CCPA opt-out (`null` when absent). */
   recordCcpaOptout: boolean | null;
   /** `universalConsent.syncOptout` — whether the CCPA flag is carried on the wire for this config. */
@@ -1016,7 +1023,7 @@ export function decideIdentityBind(input: IdentityBindInput): IdentityBindDecisi
   // CCPA-only write, so the categories another device chose stay as they are. Only with an
   // explicit local choice (config defaults are never written) and the syncOptout gate on.
   if (hasUsablePrefs) {
-    if (isResync && hasExplicitChoice && localIsNewerThanRecord) {
+    if (isResync && hasExplicitChoice && localIsNewerThanRecord && !input.localMatchesRecord) {
       return write();
     }
     if (isResync && hasExplicitChoice && syncOptout && ccpaPendingSync) {
@@ -1276,6 +1283,10 @@ async function syncIdentity(
       localDecisionTs !== null &&
       recordCategoryDecisionTs !== null &&
       localDecisionTs > recordCategoryDecisionTs,
+    localMatchesRecord:
+      localRawChoice !== null &&
+      rawFromRecord !== null &&
+      sameRawMap(localRawChoice, rawFromRecord),
     recordCcpaOptout,
     syncOptout: currentConfig!.universalConsent?.syncOptout === true,
     ccpaPendingSync: localCcpaPendingSync,
@@ -1480,6 +1491,12 @@ function persistReconciledChoice(
  */
 function rawLocalChoice(localChoice: ConsentPreferences): Record<string, boolean> {
   return storageService!.loadAdoptedRawChoice() ?? toRawCookieMap(localChoice);
+}
+
+/** Whether two raw `{ gtmKey: isEnabled }` maps hold the same categories with the same values. */
+function sameRawMap(a: Record<string, boolean>, b: Record<string, boolean>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => b[key] === a[key]);
 }
 
 /** The `{ gtmKey: isEnabled }` map a Universal Consent write carries, from local preferences. */
