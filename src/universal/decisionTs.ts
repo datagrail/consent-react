@@ -38,3 +38,34 @@ export function recordDecisionTs(updatedAt: string | null | undefined): number |
   const seconds = Math.floor(ms / 1000);
   return seconds <= nowSeconds() + DECISION_TS_FUTURE_TOLERANCE_SECONDS ? seconds : null;
 }
+
+/**
+ * When the record's categories were last decided, as unix seconds (TRUST-3364): the latest
+ * `decision_ts_by_category` time over the categories the record carries. A CCPA-only write moves
+ * `updated_at` but no category's time, so this is what a re-sync compares a local category choice
+ * against, and what an adopted copy is stamped with. Falls back to the record's `updated_at`
+ * (`recordDecisionTs`) when the map is absent (an older edge), the record carries no category, or
+ * any category has no usable time in it. `null` when the result is unknown or beyond the future
+ * tolerance, as `recordDecisionTs`.
+ */
+export function categoryDecisionTs(record: {
+  updatedAt: string | null;
+  decisionTsByCategory?: Record<string, unknown> | null;
+  consentPreferences: { cookieOptions: Record<string, unknown> } | null;
+}): number | null {
+  const fallback = recordDecisionTs(record.updatedAt);
+  const byCategory = record.decisionTsByCategory;
+  const keys = Object.keys(record.consentPreferences?.cookieOptions ?? {});
+  if (!byCategory || keys.length === 0) {
+    return fallback;
+  }
+  let latest = 0;
+  for (const key of keys) {
+    const ts = Object.prototype.hasOwnProperty.call(byCategory, key) ? byCategory[key] : undefined;
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) {
+      return fallback;
+    }
+    latest = Math.max(latest, Math.floor(ts));
+  }
+  return latest <= nowSeconds() + DECISION_TS_FUTURE_TOLERANCE_SECONDS ? latest : null;
+}

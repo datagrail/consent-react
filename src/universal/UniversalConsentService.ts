@@ -56,6 +56,7 @@ interface RawUniversalConsentRecord {
   policy_name?: string | null;
   config_version?: string | null;
   updated_at?: string | null;
+  decision_ts_by_category?: unknown;
   gpc?: boolean;
   tcf_string?: string | null;
   gpp_string?: string | null;
@@ -195,6 +196,9 @@ export class UniversalConsentService {
       policyName: raw.policy_name ?? null,
       configVersion: raw.config_version ?? null,
       updatedAt: raw.updated_at ?? null,
+      decisionTsByCategory: isPlainObject(raw.decision_ts_by_category)
+        ? raw.decision_ts_by_category
+        : null,
       gpc: raw.gpc ?? false,
       tcfString: raw.tcf_string ?? null,
       gppString: raw.gpp_string ?? null,
@@ -390,4 +394,9 @@ function parseStaleFields(data: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** A JSON object (not an array or `null`): the only shape `decision_ts_by_category` is read from. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
