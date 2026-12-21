@@ -2316,6 +2316,35 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 41);
       });
 
+      it("a login's floor covers a write sent under a differently cased identifier for the same record (TRUST-3449)", async () => {
+        setNow(T0 - 100);
+        mockFetchSequence(universalConfigJson, response(200, ''));
+        await initUniversal();
+        await savePreferences(explicitChoice(true));
+        setNow(T0);
+
+        // Same as above, but the second write names the user with other case and whitespace. It
+        // hashes to the same record (the hash normalizes), so its time belongs in the login's floor.
+        const realSave = UniversalConsentService.prototype.save;
+        const saveSpy = jest
+          .spyOn(UniversalConsentService.prototype, 'save')
+          .mockImplementationOnce(async function (this: UniversalConsentService, ...args) {
+            const first = await realSave.apply(this, args);
+            const [config, identifier, prefs, apiKey, , signer] = args;
+            const sameUser = `  ${identifier.toUpperCase()} `;
+            await realSave.call(this, config, sameUser, prefs, apiKey, null, signer, T0 + 40);
+            return first;
+          });
+        const fetchMock = stubUcFetch(notFound());
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+        saveSpy.mockRestore();
+        expect(ucPosts(fetchMock)).toHaveLength(2);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+
+        await rejectAll();
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 41);
+      });
+
       it("a previous identity's record time does not reach the new identity's stamps through a CCPA write", async () => {
         // A's record was read off a clock 250 s ahead; the device-wide CCPA floor holds that time.
         setNow(T0 - 100);

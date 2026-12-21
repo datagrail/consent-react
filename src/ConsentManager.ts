@@ -42,11 +42,13 @@ let ccpaChoiceSeq = 0;
 // Counts logouts (clearUserIdentifier, reset), so a Universal Consent read or write that was in
 // flight across one applies nothing and binds nothing: its record belongs to the logged-out user.
 let identityEpoch = 0;
-// One slot per LOGIN in progress (TRUST-3448): the onBeforeWrite hook folds every write the login
-// sends to its identifier into it, and the bind promotes it to the new identity's floor. A login
+// One slot per LOGIN in progress (TRUST-3448): the onWriteHashed hook folds every write the login
+// sends to its user hash into it, and the bind promotes it to the new identity's floor. A login
 // that fails drops its slot unpromoted, so the still-bound identity's floor is left in place.
+// Keyed by the user hash, the record's key, not the raw identifier (TRUST-3449): identifiers that
+// differ only in case or whitespace name the same record.
 interface LoginFloorSlot {
-  identifier: string;
+  userHash: string;
   ts: number | null;
 }
 const loginFloorSlots = new Set<LoginFloorSlot>();
@@ -82,13 +84,15 @@ export async function initialize(config: DataGrailConfig): Promise<void> {
   // there, so a category choice made in the same second (even while the write is in flight) must be
   // stamped after it, or the next re-sync would tie and adopt the record over it. Hooked into the
   // service's one send path so no write caller can forget it or derive a different time. A write
-  // sent during a login to that login's identifier is also collected for the floor the bind gives
+  // sent during a login to that login's user hash is also collected for the floor the bind gives
   // the new identity (TRUST-3448), so no login-path write has to be threaded through by hand.
   universalConsentService = new UniversalConsentService(networkService, {
-    onBeforeWrite: (decisionTs, identifier) => {
+    onBeforeWrite: (decisionTs) => {
       storageService?.raiseUcDecisionFloor(decisionTs);
+    },
+    onWriteHashed: (decisionTs, userHash) => {
       for (const slot of loginFloorSlots) {
-        if (slot.identifier === identifier) {
+        if (slot.userHash === userHash) {
           slot.ts = laterTs(slot.ts, decisionTs);
         }
       }
@@ -1144,9 +1148,9 @@ export async function setUserIdentifier(
     await syncIdentity(call, null);
     return;
   }
-  // A login: every write it sends to this identifier lands in its own slot, promoted at the bind.
+  // A login: every write it sends to this user hash lands in its own slot, promoted at the bind.
   // Dropped however the login ends, so a failed one never reaches the floor (TRUST-3448).
-  const loginFloor: LoginFloorSlot = { identifier, ts: null };
+  const loginFloor: LoginFloorSlot = { userHash, ts: null };
   loginFloorSlots.add(loginFloor);
   try {
     await syncIdentity(call, loginFloor);
@@ -1169,7 +1173,7 @@ interface IdentityCall {
 
 /**
  * The read, decision, write and bind of {@link setUserIdentifier}. `loginFloor` is the login's
- * pending floor slot (`null` on a re-sync), filled by the onBeforeWrite hook.
+ * pending floor slot (`null` on a re-sync), filled by the onWriteHashed hook.
  */
 async function syncIdentity(
   {

@@ -78,6 +78,13 @@ export interface UniversalConsentServiceOptions {
    * identifier the write is for, so a caller can tell whose record the time belongs to.
    */
   onBeforeWrite?: (decisionTs: number, identifier: string) => void;
+  /**
+   * Called synchronously with the same `decision_ts` and the write's user hash, once the hash is
+   * computed and before the write is signed or sent (TRUST-3449). The hash is the record's key, so a
+   * caller that must tell whose record the time belongs to matches on it rather than on the raw
+   * identifier, which can differ in case or whitespace for the same record.
+   */
+  onWriteHashed?: (decisionTs: number, userHash: string) => void;
 }
 
 /** What a sent write resolved to. */
@@ -324,6 +331,7 @@ export class UniversalConsentService {
     this.options.onBeforeWrite?.(effectiveDecisionTs, identifier);
 
     const userHash = await computeUserHash(config.dgCustomerId, projectId, identifier);
+    this.options.onWriteHashed?.(effectiveDecisionTs, userHash);
 
     const headers: Record<string, string> = { 'X-DG-Api-Key': apiKey };
 
