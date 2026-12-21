@@ -200,7 +200,8 @@ async function persistPreferences(
   storageService!.saveConfigVersion(currentConfig!.version);
   storageService!.setUserConsented(true);
   // A real choice, made now (TRUST-3225): the stale-re-sync guard compares this against a found
-  // record's updated_at, and every Universal Consent write sends it as decision_ts. Not when the
+  // record's latest category time (`categoryDecisionTs`, TRUST-3364; its updated_at from an older
+  // edge), and every Universal Consent write sends it as decision_ts. Not when the
   // preferences are still an adopt's view (the ATT save): the raw choice a write would send is the
   // record's, unchanged, so it keeps the record's time. Stamping now would let a later re-sync
   // write that older copy over a revocation made elsewhere after the adopt.

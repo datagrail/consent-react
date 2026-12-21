@@ -1967,7 +1967,15 @@ describe('ConsentManager — Universal Consent', () => {
 
       it.each([
         ['misses a category', { 'dg-category-essential': T0 - 60 }],
-        ['holds a non-number', { 'dg-category-marketing': 'soon' }],
+        [
+          'holds a non-number',
+          {
+            'dg-category-essential': T0 - 60,
+            'dg-category-marketing': 'soon',
+            'dg-category-performance': T0 - 60,
+            'dg-category-functional': T0 - 60,
+          },
+        ],
         ['is not an object', [T0 - 60]],
       ])('a map that %s falls back to updated_at', async (_label, map) => {
         await boundDeviceWithChoiceAt(T0 + 60, false);
