@@ -927,10 +927,12 @@ interface IdentityBindInput {
    */
   localIsNewerThanRecord: boolean;
   /**
-   * The local raw choice equals the found record's raw map (TRUST-3364 review): nothing to send.
-   * A choice an older SDK stamped with the record's updated_at (which a CCPA-only write moves) reads
-   * as newer than the category time after upgrading; re-sending it would only lift the record's
-   * category times. Absent means `false`.
+   * The local raw choice equals the found record's raw map AND its time is no later than the
+   * record's updated_at (TRUST-3364 review): nothing to send. A choice an older SDK stamped with the
+   * record's updated_at (which a CCPA-only write moves) reads as newer than the category time after
+   * upgrading; re-sending it would only lift the record's category times. A choice re-made here
+   * after the last read is stamped above updated_at, so it is not matched and is sent. Absent
+   * means `false`.
    */
   localMatchesRecord?: boolean;
   /** The record's stored CCPA opt-out (`null` when absent). */
@@ -1017,7 +1019,8 @@ export function decideIdentityBind(input: IdentityBindInput): IdentityBindDecisi
   // not move; an older edge sends no per-category times and updated_at, the latest decision across
   // ALL registers, stands in. Known limit: a newer local change to one category still loses to an
   // even newer change to another. An unknown local time, an unusable record time, and a same-second
-  // tie all adopt.
+  // tie all adopt. So does a local map equal to the record's with a time no later than updated_at
+  // (`localMatchesRecord`): an older SDK's adopt copy, which has nothing to send.
   // A RE-SYNC that adopts can still owe the record a write: a setCcpaOptout choice that has not
   // reached it yet (no `sync`, or a failed write-through) is a local change too. It is flushed as a
   // CCPA-only write, so the categories another device chose stay as they are. Only with an
@@ -1283,9 +1286,14 @@ async function syncIdentity(
       localDecisionTs !== null &&
       recordCategoryDecisionTs !== null &&
       localDecisionTs > recordCategoryDecisionTs,
+    // Only a copy no newer than the record's updated_at: an older SDK's adopt stamp. A choice made
+    // here after the last read is stamped above updated_at (the UC decision floor) and is sent.
     localMatchesRecord:
       localRawChoice !== null &&
       rawFromRecord !== null &&
+      localDecisionTs !== null &&
+      remoteDecisionTs !== null &&
+      localDecisionTs <= remoteDecisionTs &&
       sameRawMap(localRawChoice, rawFromRecord),
     recordCcpaOptout,
     syncOptout: currentConfig!.universalConsent?.syncOptout === true,

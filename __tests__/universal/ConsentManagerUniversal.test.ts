@@ -1953,18 +1953,42 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 30);
       });
 
-      it('an unchanged choice stamped with an older updated_at is not re-sent after upgrading', async () => {
-        // An older SDK stamped this choice with the record's updated_at (T0+60, moved by a
-        // CCPA-only write), which is newer than the record's category time (T0). The map equals
-        // the record's, so there is nothing to send.
-        await boundDeviceWithChoiceAt(T0 + 60, true);
+      it.each([
+        ['equals', T0 + 60],
+        ['is later than', T0 + 90],
+      ])(
+        'an unchanged choice whose time %s updated_at is not re-sent after upgrading',
+        async (_label, updatedAt) => {
+          // An older SDK stamped this choice with the record's updated_at (T0+60, moved by a
+          // CCPA-only write; a later one may have moved it again), which is newer than the record's
+          // category time (T0). The map equals the record's, so there is nothing to send.
+          await boundDeviceWithChoiceAt(T0 + 60, true);
+          setNow(T0 + 120);
+          const fetchMock = stubUcFetch(recordWithCategoryTimes(updatedAt, true, T0));
+
+          await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+          expect(ucPosts(fetchMock)).toHaveLength(0);
+          expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+        },
+      );
+
+      it('an equal choice re-made after updated_at is sent with its own time', async () => {
+        // The user re-confirmed the record's choice here at T0+90, after the record's last write
+        // (a CCPA-only write at T0+60). That is a real decision: it must reach the record, and
+        // local must keep its time, or another device's older unsynced choice would out-rank it.
+        await boundDeviceWithChoiceAt(T0 + 90, true);
         setNow(T0 + 120);
         const fetchMock = stubUcFetch(recordWithCategoryTimes(T0 + 60, true, T0));
 
         await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
 
-        expect(ucPosts(fetchMock)).toHaveLength(0);
-        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+        const posts = ucPosts(fetchMock);
+        expect(posts).toHaveLength(1);
+        const body = JSON.parse((posts[0][1] as { body: string }).body);
+        expect(body.consent_preferences.cookieOptions['dg-category-marketing']).toBe(true);
+        expect(body.decision_ts).toBe(T0 + 90);
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 90);
       });
 
       it('with no decision_ts_by_category (older edge), updated_at decides as before', async () => {
