@@ -2345,6 +2345,40 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 41);
       });
 
+      it("a write to another user's record during a login stays out of the login's floor (TRUST-3449)", async () => {
+        const OTHER_ID = 'someone-else';
+        const OTHER_HASH = 'e'.repeat(64);
+        mockComputeUserHash.mockImplementation(async (_c, _p, id) =>
+          id === OTHER_ID ? OTHER_HASH : USER_HASH,
+        );
+        setNow(T0 - 100);
+        mockFetchSequence(universalConfigJson, response(200, ''));
+        await initUniversal();
+        await savePreferences(explicitChoice(true));
+        setNow(T0);
+
+        // While the login sends its own write (dated T0-100), a write for a different record is
+        // sent too, dated T0+40. Its time is that record's, not the new identity's.
+        const realSave = UniversalConsentService.prototype.save;
+        const saveSpy = jest
+          .spyOn(UniversalConsentService.prototype, 'save')
+          .mockImplementationOnce(async function (this: UniversalConsentService, ...args) {
+            const first = await realSave.apply(this, args);
+            const [config, , prefs, apiKey, , signer] = args;
+            await realSave.call(this, config, OTHER_ID, prefs, apiKey, null, signer, T0 + 40);
+            return first;
+          });
+        const fetchMock = stubUcFetch(notFound());
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+        saveSpy.mockRestore();
+        expect(ucPosts(fetchMock)).toHaveLength(2);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+
+        // The new identity's floor is its own write (T0-100), so a revocation now is stamped now.
+        await rejectAll();
+        expect(deviceStorage().loadDecisionTs()).toBe(T0);
+      });
+
       it("a previous identity's record time does not reach the new identity's stamps through a CCPA write", async () => {
         // A's record was read off a clock 250 s ahead; the device-wide CCPA floor holds that time.
         setNow(T0 - 100);
