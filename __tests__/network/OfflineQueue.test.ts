@@ -82,6 +82,25 @@ describe('OfflineQueue', () => {
       expect(queue.getPendingCount()).toBe(0);
     });
 
+    it('drops a request queued for another host unsent when given the API host (TRUST-3290)', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        status: 200,
+        text: () => Promise.resolve(''),
+        headers: { forEach: () => undefined },
+      });
+
+      queue.enqueue({ url: 'https://evil.example/save_preferences', method: 'POST', body: '{}' }, '/save');
+      queue.enqueue({ url: 'https://api.example.com.evil.example/save', method: 'POST', body: '{}' }, '/save');
+      queue.enqueue({ url: 'https://api.example.com/save', method: 'POST', body: '{}' }, '/save');
+
+      const result = await queue.drain('api.example.com');
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe('https://api.example.com/save');
+      expect(result).toEqual({ success: 1, failed: 0 });
+      expect(queue.getPendingCount()).toBe(0);
+    });
+
     it('should keep items in queue on server error (5xx)', async () => {
       const mockHeaders = new Map<string, string>();
       global.fetch = jest.fn().mockResolvedValue({

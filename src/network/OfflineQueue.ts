@@ -44,7 +44,12 @@ export class OfflineQueue {
     this.saveQueue(queue);
   }
 
-  async drain(): Promise<{ success: number; failed: number }> {
+  /**
+   * @param apiHost When given, a queued request whose URL is not on `https://{apiHost}/` is dropped
+   *   unsent (TRUST-3290): before that fix the URL came from the config's `privacyDomain`, so a
+   *   forged config could have queued requests to another host.
+   */
+  async drain(apiHost?: string): Promise<{ success: number; failed: number }> {
     const queue = this.loadQueue();
     if (queue.length === 0) {
       return { success: 0, failed: 0 };
@@ -55,6 +60,9 @@ export class OfflineQueue {
     const remaining: QueuedRequest[] = [];
 
     for (const item of queue) {
+      if (apiHost !== undefined && !item.options.url.toLowerCase().startsWith(`https://${apiHost}/`)) {
+        continue;
+      }
       try {
         const response = await this.network.request(item.options);
         if (response.status >= 200 && response.status < 300) {

@@ -52,7 +52,9 @@ function withConfigUrlHost(config: ConsentConfig, configUrl: string): ConsentCon
   if (config.privacyDomain === host) {
     return config;
   }
-  const published = (config.privacyDomain ?? '').toLowerCase().replace(/\.$/, '');
+  // Only typed by a cast from JSON: a bad publish's number or object must not throw here.
+  const raw: unknown = config.privacyDomain;
+  const published = typeof raw === 'string' ? raw.toLowerCase().replace(/\.$/, '') : '';
   if (published && published !== host) {
     // eslint-disable-next-line no-console -- no logger in this SDK; the host app should see this
     console.warn(

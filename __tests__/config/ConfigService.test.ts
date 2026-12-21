@@ -388,6 +388,14 @@ describe('ConfigService', () => {
         expect(warn).not.toHaveBeenCalled();
       });
 
+      it('does not throw on a non-string privacyDomain', async () => {
+        mockFetchSuccess(JSON.stringify({ ...JSON.parse(testConfigJson), privacyDomain: 42 }));
+
+        const config = await configService.fetchConfig(configUrl);
+
+        expect(config.privacyDomain).toBe('cdn.example.com');
+      });
+
       it('keeps the port of the configUrl', async () => {
         mockFetchSuccess(withPrivacyDomain('localhost:8443'));
 
