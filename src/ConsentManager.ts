@@ -16,7 +16,7 @@ import { ConsentResolver } from './consent/ConsentResolver';
 import { ConsentEventEmitter } from './consent/EventEmitter';
 import { UniversalConsentService } from './universal/UniversalConsentService';
 import { booleanEntries, reconcileSignals } from './universal/types';
-import { recordDecisionTs } from './universal/decisionTs';
+import { categoryDecisionTs, recordDecisionTs } from './universal/decisionTs';
 import type {
   SignatureProvider,
   UniversalConsentPreferences,
@@ -756,6 +756,8 @@ async function rehydrateReturningRawPreferences(
   rawCookieOptions: Record<string, boolean> | null;
   recordCcpaOptout: boolean | null;
   recordDecisionTs: number | null;
+  /** When the record's categories were last decided (TRUST-3364, see `categoryDecisionTs`). */
+  recordCategoryDecisionTs: number | null;
   suppressNonEssential: boolean;
   adoptedPreferences: ConsentPreferences | null;
   identityChanged: boolean;
@@ -776,6 +778,7 @@ async function rehydrateReturningRawPreferences(
       rawCookieOptions: null,
       recordCcpaOptout: null,
       recordDecisionTs: null,
+      recordCategoryDecisionTs: null,
       suppressNonEssential: false,
       adoptedPreferences: null,
       identityChanged: true,
@@ -802,6 +805,7 @@ async function rehydrateReturningRawPreferences(
       rawCookieOptions: null,
       recordCcpaOptout: record?.ccpaOptout ?? null,
       recordDecisionTs: readRecordTs,
+      recordCategoryDecisionTs: readRecordTs,
       suppressNonEssential: false,
       adoptedPreferences: null,
       identityChanged: false,
@@ -833,7 +837,9 @@ async function rehydrateReturningRawPreferences(
   // The adopted choice was made when the RECORD says, not now (TRUST-3225): stamping now would make
   // this copy look newer than it is, and a later re-sync from this device could then out-rank a
   // revocation made elsewhere in between. An unknown record time leaves the local time unknown too.
-  const adoptedDecisionTs = recordDecisionTs(record!.updatedAt);
+  // The categories' own time (TRUST-3364), not updated_at: a CCPA-only write's later time would
+  // let this copy out-rank a newer category change made elsewhere.
+  const adoptedDecisionTs = categoryDecisionTs(record!);
   if (adoptedDecisionTs !== null) {
     storageService!.saveDecisionTs(adoptedDecisionTs);
   } else {
@@ -861,7 +867,8 @@ async function rehydrateReturningRawPreferences(
     recordFound: true,
     rawCookieOptions,
     recordCcpaOptout: record!.ccpaOptout,
-    recordDecisionTs: adoptedDecisionTs,
+    recordDecisionTs: readRecordTs,
+    recordCategoryDecisionTs: adoptedDecisionTs,
     suppressNonEssential,
     adoptedPreferences: preferences,
     identityChanged: false,
@@ -913,8 +920,9 @@ interface IdentityBindInput {
   /** An explicit local category choice exists for THIS identity (not defaults, not another user's). */
   hasExplicitChoice: boolean;
   /**
-   * The local choice was made strictly AFTER the found record's latest decision (TRUST-3225): both
-   * times are known and local > record `updated_at`. `false` when either is unknown or they tie.
+   * The local choice was made strictly AFTER the found record's latest category decision
+   * (TRUST-3225, TRUST-3364): both times are known and local > that time (`categoryDecisionTs`).
+   * `false` when either is unknown or they tie.
    */
   localIsNewerThanRecord: boolean;
   /** The record's stored CCPA opt-out (`null` when absent). */
@@ -996,10 +1004,12 @@ export function decideIdentityBind(input: IdentityBindInput): IdentityBindDecisi
   // Either binds without writing. A RE-SYNC with an explicit local change writes it through, but
   // only when that change is NEWER than the record (TRUST-3225, P0-06). Otherwise this device holds
   // a stale copy (the user changed their choice on another device since this one last synced), and
-  // writing it would undo the newer choice, so the adopt stands. The record's updated_at is the
-  // latest decision across ALL its categories, so this errs toward adopting: a newer local change
-  // to one category can lose to an even newer change elsewhere (per-category times on GET are
-  // TRUST-3226). An unknown local time, an unusable updated_at, and a same-second tie all adopt.
+  // writing it would undo the newer choice, so the adopt stands. The record's time here is its
+  // latest CATEGORY decision (TRUST-3364, `decision_ts_by_category`), which a CCPA-only write does
+  // not move; an older edge sends no per-category times and updated_at, the latest decision across
+  // ALL registers, stands in. Known limit: a newer local change to one category still loses to an
+  // even newer change to another. An unknown local time, an unusable record time, and a same-second
+  // tie all adopt.
   // A RE-SYNC that adopts can still owe the record a write: a setCcpaOptout choice that has not
   // reached it yet (no `sync`, or a failed write-through) is a local change too. It is flushed as a
   // CCPA-only write, so the categories another device chose stay as they are. Only with an
@@ -1213,6 +1223,7 @@ async function syncIdentity(
     rawCookieOptions: rawFromRecord,
     recordCcpaOptout,
     recordDecisionTs: remoteDecisionTs,
+    recordCategoryDecisionTs,
     suppressNonEssential,
     adoptedPreferences,
     identityChanged,
@@ -1261,7 +1272,9 @@ async function syncIdentity(
     hadConsentedFlag,
     hasExplicitChoice,
     localIsNewerThanRecord:
-      localDecisionTs !== null && remoteDecisionTs !== null && localDecisionTs > remoteDecisionTs,
+      localDecisionTs !== null &&
+      recordCategoryDecisionTs !== null &&
+      localDecisionTs > recordCategoryDecisionTs,
     recordCcpaOptout,
     syncOptout: currentConfig!.universalConsent?.syncOptout === true,
     ccpaPendingSync: localCcpaPendingSync,

@@ -85,6 +85,11 @@ export interface UniversalConsentRecord {
   policyName: string | null;
   configVersion: string | null;
   updatedAt: string | null;
+  /**
+   * Each stored category's decision time as sent by the edge (`decision_ts_by_category`, unix
+   * seconds, TRUST-3226), unvalidated; absent or `null` from an older edge. See `categoryDecisionTs`.
+   */
+  decisionTsByCategory?: Record<string, unknown> | null;
   // Raw IAB signals — passed through by the server, reconciled by the client.
   gpc: boolean;
   tcfString: string | null;

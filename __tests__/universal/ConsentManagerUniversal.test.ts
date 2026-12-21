@@ -1887,6 +1887,100 @@ describe('ConsentManager — Universal Consent', () => {
       expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
     });
 
+    describe('per-category decision times (TRUST-3364)', () => {
+      const CATEGORIES = [
+        'dg-category-essential',
+        'dg-category-marketing',
+        'dg-category-performance',
+        'dg-category-functional',
+      ];
+      /** A found record (as `recordAt`) carrying `decision_ts_by_category: map`. */
+      const recordWithMap = (updatedAt: number, marketing: boolean, map: unknown) =>
+        found({
+          consent_preferences: {
+            isCustomised: true,
+            cookieOptions: Object.fromEntries(
+              CATEGORIES.map((key) => [key, key === 'dg-category-marketing' ? marketing : true]),
+            ),
+          },
+          updated_at: iso(updatedAt),
+          decision_ts_by_category: map,
+        });
+      /** Every category decided at `categoriesAt`, marketing at `marketingAt`. */
+      const recordWithCategoryTimes = (
+        updatedAt: number,
+        marketing: boolean,
+        categoriesAt: number,
+        marketingAt = categoriesAt,
+      ) =>
+        recordWithMap(
+          updatedAt,
+          marketing,
+          Object.fromEntries(
+            CATEGORIES.map((key) => [
+              key,
+              key === 'dg-category-marketing' ? marketingAt : categoriesAt,
+            ]),
+          ),
+        );
+
+      it('a change newer than every category writes through, though a CCPA write moved updated_at', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, false);
+        setNow(T0 + 120);
+        // Another device's CCPA-only write at T0+90 moved updated_at past the choice; no category moved.
+        const fetchMock = stubUcFetch(recordWithCategoryTimes(T0 + 90, true, T0));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        const posts = ucPosts(fetchMock);
+        expect(posts).toHaveLength(1);
+        const body = JSON.parse((posts[0][1] as { body: string }).body);
+        expect(body.consent_preferences.cookieOptions['dg-category-marketing']).toBe(false);
+        expect(body.decision_ts).toBe(T0 + 60);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+      });
+
+      it('a category decided on the record after the change wins, adopted with its own time', async () => {
+        await boundDeviceWithChoiceAt(T0, true);
+        setNow(T0 + 120);
+        const fetchMock = stubUcFetch(recordWithCategoryTimes(T0 + 90, false, T0 - 60, T0 + 30));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(ucPosts(fetchMock)).toHaveLength(0);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        // The categories' time, not the CCPA write's later updated_at.
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 30);
+      });
+
+      it('with no decision_ts_by_category (older edge), updated_at decides as before', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, false);
+        setNow(T0 + 120);
+        const fetchMock = stubUcFetch(recordAt(T0 + 90, true));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(ucPosts(fetchMock)).toHaveLength(0);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 90);
+      });
+
+      it.each([
+        ['misses a category', { 'dg-category-essential': T0 - 60 }],
+        ['holds a non-number', { 'dg-category-marketing': 'soon' }],
+        ['is not an object', [T0 - 60]],
+      ])('a map that %s falls back to updated_at', async (_label, map) => {
+        await boundDeviceWithChoiceAt(T0 + 60, false);
+        setNow(T0 + 120);
+        const fetchMock = stubUcFetch(recordWithMap(T0 + 90, true, map));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(ucPosts(fetchMock)).toHaveLength(0);
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 90);
+      });
+    });
+
     it('a same-second tie adopts the record (the revocation-safe default)', async () => {
       await boundDeviceWithChoiceAt(T0, true);
       const fetchMock = stubUcFetch(recordAt(T0, false));
