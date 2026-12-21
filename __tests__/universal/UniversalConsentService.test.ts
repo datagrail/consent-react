@@ -524,8 +524,7 @@ describe('UniversalConsentService', () => {
           return USER_HASH;
         });
         const hooked = new UniversalConsentService(new NetworkService(), {
-          onBeforeWrite: (ts, identifier) => {
-            expect(identifier).toBe('uc-user-7f3a9c');
+          onBeforeWrite: (ts) => {
             seen.push([ts, fetchMock.mock.calls.length]);
           },
         });
@@ -562,6 +561,28 @@ describe('UniversalConsentService', () => {
           (call) => JSON.parse((call[1] as { body: string }).body).decision_ts,
         );
         expect(sent).toEqual([1_700_000_500, 1_700_000_100, 1_700_000_200]);
+      });
+
+      it('onWriteHashed gets the decision_ts and the user hash, before the write is sent (TRUST-3449)', async () => {
+        const fetchMock = mockFetch(200, '');
+        mockComputeUserHash.mockResolvedValue(USER_HASH);
+        const seen: Array<[number, string, number]> = [];
+        const hooked = new UniversalConsentService(new NetworkService(), {
+          onWriteHashed: (ts, userHash) => seen.push([ts, userHash, fetchMock.mock.calls.length]),
+        });
+
+        await hooked.save(
+          config,
+          'uc-user-7f3a9c',
+          prefs,
+          'api-key-123',
+          null,
+          undefined,
+          1_700_000_100,
+        );
+
+        expect(seen).toEqual([[1_700_000_100, USER_HASH, 0]]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
       });
 
       it('is not called when the syncOptout gate keeps a CCPA write from being sent', async () => {

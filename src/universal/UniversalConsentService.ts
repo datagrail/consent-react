@@ -74,10 +74,17 @@ export interface UniversalConsentServiceOptions {
    * Called synchronously with the exact `decision_ts` of every write, once it is certain to be sent
    * and before its first await (TRUST-3225). The one place the record's coming `updated_at` is
    * known, so a caller that must order later choices after it hooks here rather than re-deriving
-   * the syncOptout gate and the request-time fallback at each call site. `identifier` is the raw
-   * identifier the write is for, so a caller can tell whose record the time belongs to.
+   * the syncOptout gate and the request-time fallback at each call site. To tell whose record the
+   * time belongs to, use onWriteHashed: the hash is not known yet here.
    */
-  onBeforeWrite?: (decisionTs: number, identifier: string) => void;
+  onBeforeWrite?: (decisionTs: number) => void;
+  /**
+   * Called synchronously with the same `decision_ts` and the write's user hash, once the hash is
+   * computed and before the write is signed or sent (TRUST-3449). The hash is the record's key, so a
+   * caller that must tell whose record the time belongs to matches on it rather than on the raw
+   * identifier, which can differ in case or whitespace for the same record.
+   */
+  onWriteHashed?: (decisionTs: number, userHash: string) => void;
 }
 
 /** What a sent write resolved to. */
@@ -321,9 +328,10 @@ export class UniversalConsentService {
     const effectiveDecisionTs = decisionTs ?? timestamp;
     // Before the first await, so a choice made while this write is in flight is already ordered
     // after the updated_at it gives the record.
-    this.options.onBeforeWrite?.(effectiveDecisionTs, identifier);
+    this.options.onBeforeWrite?.(effectiveDecisionTs);
 
     const userHash = await computeUserHash(config.dgCustomerId, projectId, identifier);
+    this.options.onWriteHashed?.(effectiveDecisionTs, userHash);
 
     const headers: Record<string, string> = { 'X-DG-Api-Key': apiKey };
 
