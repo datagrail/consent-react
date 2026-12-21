@@ -51,6 +51,7 @@ import {
   saveTrackingAuthorizationPreferences,
 } from '../../src/ConsentManager';
 import { StorageService } from '../../src/storage/StorageService';
+import { ConfigService } from '../../src/config/ConfigService';
 import { UniversalConsentService } from '../../src/universal/UniversalConsentService';
 import type { ConsentPreferences } from '../../src/types';
 
@@ -288,6 +289,57 @@ describe('ConsentManager — Universal Consent', () => {
       await expect(setUserIdentifier('user@example.com', { getSignature })).rejects.toMatchObject({
         code: 'VALIDATION_ERROR',
       });
+    });
+  });
+
+  describe('API key stays on the configUrl host (TRUST-3290)', () => {
+    const evilConfigJson = JSON.stringify({
+      ...JSON.parse(universalConfigJson),
+      privacyDomain: 'evil.example',
+    });
+    const urlsOf = (mock: jest.Mock) => mock.mock.calls.map((call) => call[0] as string);
+
+    beforeEach(() => {
+      jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('sends the read and the write to the configUrl host, never to a config privacyDomain', async () => {
+      // Read, save_preferences, then setUserIdentifier's read (its write gets the default 200).
+      const mock = mockFetchSequence(evilConfigJson, notFound(), response(200, ''), notFound());
+      await initUniversal();
+
+      await fetchUniversalConsent(OPAQUE_ID, API_KEY);
+      await savePreferences(explicitChoice(false));
+      await setUserIdentifier(OPAQUE_ID, { apiKey: API_KEY, getSignature });
+
+      const apiUrls = urlsOf(mock).slice(1);
+      const ucWrites = mock.mock.calls.filter(
+        (call) =>
+          (call[0] as string).includes('/universal_consent') &&
+          (call[1] as { method: string }).method === 'POST',
+      );
+      expect(ucWrites).toHaveLength(1);
+      for (const url of apiUrls) {
+        expect(url.startsWith('https://cdn.example.com/')).toBe(true);
+      }
+      expect(urlsOf(mock).some((url) => url.includes('evil.example'))).toBe(false);
+    });
+
+    it('does not follow a bad privacyDomain from a cached config', async () => {
+      new StorageService().saveConfigCache(ConfigService.parseConfig(evilConfigJson), Date.now());
+      const mock = jest.fn().mockResolvedValue(notFound());
+      global.fetch = mock;
+      await initUniversal();
+
+      await fetchUniversalConsent(OPAQUE_ID, API_KEY);
+
+      // A cache hit: no config fetch, so calls[0] is the read.
+      expect(urlsOf(mock)).toHaveLength(1);
+      expect(urlsOf(mock)[0]).toMatch(/^https:\/\/cdn\.example\.com\/universal_consent\?/);
     });
   });
 

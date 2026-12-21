@@ -27,6 +27,41 @@ import type {
 
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
+/** Host (with any port) of an `https://` URL, lowercased; `null` when the URL is not `https://`. */
+function httpsHost(url: string): string | null {
+  const authority = /^https:\/\/([^/?#]+)/i.exec(url)?.[1];
+  if (!authority) {
+    return null;
+  }
+  return authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
+}
+
+/**
+ * Point every API call at the host of the integrator's `configUrl`, as consent-ios and
+ * consent-android do (TRUST-3290). The config's own `privacyDomain` must not choose where requests
+ * carrying `X-DG-Api-Key` go: a config forged once (a MITM of the config fetch) would otherwise send
+ * them to any host, and the cache would keep it so. A published config always names its own host,
+ * so a different value is ignored with a warning instead of failing init. Applied to cached configs
+ * too, so one cached before this check is corrected.
+ */
+function withConfigUrlHost(config: ConsentConfig, configUrl: string): ConsentConfig {
+  const host = httpsHost(configUrl);
+  if (!host) {
+    throw new ConsentError('INVALID_CONFIGURATION', 'configUrl must be a valid HTTPS URL');
+  }
+  if (config.privacyDomain === host) {
+    return config;
+  }
+  const published = (config.privacyDomain ?? '').toLowerCase().replace(/\.$/, '');
+  if (published && published !== host) {
+    // eslint-disable-next-line no-console -- no logger in this SDK; the host app should see this
+    console.warn(
+      `[DataGrailConsent] Ignoring config privacyDomain "${config.privacyDomain}": API calls go to the configUrl host "${host}".`,
+    );
+  }
+  return { ...config, privacyDomain: host };
+}
+
 /**
  * Fetches remote config, parses snake_case JSON to camelCase types,
  * caches in MMKV with TTL. Supports stale-while-revalidate.
@@ -57,13 +92,13 @@ export class ConfigService {
 
     // Cache hit within TTL — return immediately
     if (cached && now - cached.timestamp < this.cacheTtl) {
-      return cached.config;
+      return withConfigUrlHost(cached.config, configUrl);
     }
 
     // Stale cache exists — return stale and revalidate in background
     if (cached) {
       this.revalidateInBackground(configUrl);
-      return cached.config;
+      return withConfigUrlHost(cached.config, configUrl);
     }
 
     // No cache — must fetch synchronously
@@ -95,7 +130,7 @@ export class ConfigService {
       throw new ConsentError('NETWORK_ERROR', `Config fetch failed with status ${response.status}`);
     }
 
-    const config = ConfigService.parseConfig(response.data);
+    const config = withConfigUrlHost(ConfigService.parseConfig(response.data), configUrl);
     this.storage.saveConfigCache(config, Date.now());
     return config;
   }
