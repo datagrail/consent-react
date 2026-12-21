@@ -38,7 +38,7 @@ describe('ConfigService', () => {
       expect(config.publishDate).toBe(1765415800250);
       expect(config.dch).toBe('categorize');
       expect(config.dc).toBe('dg-category-marketing');
-      expect(config.privacyDomain).toBe('api.consentjs.datagrailstaging.com');
+      expect(config.privacyDomain).toBe('cdn.example.com');
       expect(config.consentMode).toBe('optout');
       expect(config.showBanner).toBe(false);
       expect(config.gppUsNat).toBe(true);
@@ -357,6 +357,76 @@ describe('ConfigService', () => {
       expect(result.version).toBe(config.version);
       expect(global.fetch).toHaveBeenCalledTimes(1);
       expect(storage.loadConfigCache()).toEqual({ config, timestamp: staleTimestamp });
+    });
+
+    describe('API host is the configUrl host (TRUST-3290)', () => {
+      const withPrivacyDomain = (privacyDomain: string) =>
+        JSON.stringify({ ...JSON.parse(testConfigJson), privacyDomain });
+
+      let warn: jest.SpyInstance;
+      beforeEach(() => {
+        warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      });
+
+      it('ignores a privacyDomain on another host, with a warning, and caches the corrected config', async () => {
+        mockFetchSuccess(withPrivacyDomain('evil.example'));
+
+        const config = await configService.fetchConfig(configUrl);
+
+        expect(config.privacyDomain).toBe('cdn.example.com');
+        expect(storage.loadConfigCache()!.config.privacyDomain).toBe('cdn.example.com');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toContain('evil.example');
+      });
+
+      it('accepts the configUrl host, ignoring case and a trailing dot, with no warning', async () => {
+        mockFetchSuccess(withPrivacyDomain('CDN.Example.com.'));
+
+        const config = await configService.fetchConfig(configUrl);
+
+        expect(config.privacyDomain).toBe('cdn.example.com');
+        expect(warn).not.toHaveBeenCalled();
+      });
+
+      it('does not throw on a non-string privacyDomain', async () => {
+        mockFetchSuccess(JSON.stringify({ ...JSON.parse(testConfigJson), privacyDomain: 42 }));
+
+        const config = await configService.fetchConfig(configUrl);
+
+        expect(config.privacyDomain).toBe('cdn.example.com');
+      });
+
+      it('keeps the port of the configUrl', async () => {
+        mockFetchSuccess(withPrivacyDomain('localhost:8443'));
+
+        const config = await configService.fetchConfig('https://localhost:8443/config.json');
+
+        expect(config.privacyDomain).toBe('localhost:8443');
+        expect(warn).not.toHaveBeenCalled();
+      });
+
+      it('corrects a bad cached config served within the TTL', async () => {
+        const bad = ConfigService.parseConfig(withPrivacyDomain('evil.example'));
+        storage.saveConfigCache(bad, Date.now());
+        mockFetchSuccess();
+
+        const config = await configService.fetchConfig(configUrl);
+
+        expect(config.privacyDomain).toBe('cdn.example.com');
+        expect(global.fetch).not.toHaveBeenCalled();
+      });
+
+      it('corrects a bad stale cached config while it revalidates', async () => {
+        const bad = ConfigService.parseConfig(withPrivacyDomain('evil.example'));
+        storage.saveConfigCache(bad, Date.now() - 400_000);
+        mockFetchSuccess();
+
+        const config = await configService.fetchConfig(configUrl);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(config.privacyDomain).toBe('cdn.example.com');
+        expect(storage.loadConfigCache()!.config.privacyDomain).toBe('cdn.example.com');
+      });
     });
 
     describe('onConfigError', () => {

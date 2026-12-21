@@ -304,7 +304,7 @@ describe('ConsentManager', () => {
       });
 
       expect(global.fetch).toHaveBeenCalledWith(
-        'https://api.consentjs.datagrailstaging.com/save_preferences',
+        'https://cdn.example.com/save_preferences',
         expect.objectContaining({ method: 'POST' }),
       );
 
@@ -485,7 +485,7 @@ describe('ConsentManager', () => {
       await trackBannerShown();
 
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('https://api.consentjs.datagrailstaging.com/save_open?'),
+        expect.stringContaining('https://cdn.example.com/save_open?'),
         expect.objectContaining({ method: 'GET' }),
       );
 

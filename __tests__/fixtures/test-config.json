@@ -5,7 +5,7 @@
     "p": 1765415800250,
     "dch": "categorize",
     "dc": "dg-category-marketing",
-    "privacyDomain": "api.consentjs.datagrailstaging.com",
+    "privacyDomain": "cdn.example.com",
     "plugins": {
         "scriptControl": true,
         "allCookieSubdomains": true,

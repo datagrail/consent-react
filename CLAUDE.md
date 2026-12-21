@@ -178,7 +178,7 @@ backend. Do not change any of these without changing all of them:
 
 ## Backend Endpoints
 
-All relative to `https://{privacyDomain}/`:
+All relative to `https://{privacyDomain}/`. `ConfigService` sets `privacyDomain` to the `configUrl` host, never the fetched config's value, so these requests (and `X-DG-Api-Key`) cannot be sent elsewhere (TRUST-3290):
 
 - `GET {configUrl}` — fetch config JSON (save_open tracks impressions)
 - `GET /save_open?customer=X&dg_customer_id=X&consent_id=Y&config_version=Z&timestamp=T&library_version=V&os_version=O&schema_version=S` — track banner shown

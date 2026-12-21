@@ -111,7 +111,7 @@ export async function initialize(config: DataGrailConfig): Promise<void> {
   initialized = true;
 
   // 7. Retry pending requests (non-blocking)
-  offlineQueue.drain().catch(() => {
+  offlineQueue.drain(currentConfig.privacyDomain).catch(() => {
     // Swallow — fire and forget
   });
 }
@@ -1484,7 +1484,7 @@ export function hasUserConsent(): boolean {
 
 export async function retryPendingRequests(): Promise<{ success: number; failed: number }> {
   assertInitialized();
-  return offlineQueue!.drain();
+  return offlineQueue!.drain(currentConfig!.privacyDomain);
 }
 
 export async function trackBannerShown(): Promise<void> {

@@ -81,7 +81,7 @@ describe('UniversalConsentService', () => {
       await service.get(config, 'user@example.com', 'api-key-123');
 
       const url = fetchMock.mock.calls[0][0] as string;
-      expect(url).toContain('https://api.consentjs.datagrailstaging.com/universal_consent?');
+      expect(url).toContain('https://cdn.example.com/universal_consent?');
       expect(url).not.toContain('/api/v1/');
       expect(url).toContain('customer_id=ac46d8ad-a67a-431f-a5d5-9e3eb922dae7');
       expect(url).toContain(`user_hash=${USER_HASH}`);
@@ -239,7 +239,7 @@ describe('UniversalConsentService', () => {
       );
 
       const [url, init] = fetchMock.mock.calls[0] as [string, { method: string; body: string }];
-      expect(url).toBe('https://api.consentjs.datagrailstaging.com/universal_consent');
+      expect(url).toBe('https://cdn.example.com/universal_consent');
       expect(init.method).toBe('POST');
       expect(JSON.parse(init.body)).toEqual({
         customer_id: 'ac46d8ad-a67a-431f-a5d5-9e3eb922dae7',
