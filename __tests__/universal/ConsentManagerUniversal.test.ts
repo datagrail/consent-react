@@ -2354,6 +2354,61 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 301);
       });
     });
+
+    describe('categories the edge rejects as stale after a write (TRUST-3407)', () => {
+      const staleMarketing = () =>
+        response(200, JSON.stringify({ stale_categories: ['dg-category-marketing'] }));
+
+      it('a re-sync write-through adopts the record value for a stale category before resolving', async () => {
+        // This device granted marketing at T0+60, after the record it last saw (T0). Another device
+        // revokes marketing at T0+100, between this re-sync's GET and its POST.
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        const listener = jest.fn();
+        onConsentChanged(listener);
+        const fetchMock = stubUcFetch(
+          recordAt(T0, true),
+          staleMarketing(),
+          recordAt(T0 + 100, false),
+        );
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(ucPosts(fetchMock)).toHaveLength(1);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        // The rest of the written choice stands.
+        expect(isCategoryEnabled('dg-category-performance')).toBe(true);
+        const last = listener.mock.calls[listener.mock.calls.length - 1][0] as ConsentPreferences;
+        expect(
+          last.cookieOptions.find((o) => o.gtmKey === 'dg-category-marketing')?.isEnabled,
+        ).toBe(false);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+      });
+
+      it('leaves the written choice when the read-back fails; the call still resolves', async () => {
+        await boundDeviceWithChoiceAt(T0 + 60, true);
+        setNow(T0 + 120);
+        stubUcFetch(recordAt(T0, true), staleMarketing(), response(500, ''));
+
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(true);
+        expect(deviceStorage().loadBoundUserHash()).toBe(USER_HASH);
+      });
+
+      it('setCcpaOptout adopts the record value for a category its category write was stale on', async () => {
+        await boundDeviceWithChoiceAt(T0, true, gatedConfig());
+        setNow(T0 + 120);
+        const fetchMock = stubUcFetch(staleMarketing(), recordAt(T0 + 100, false));
+
+        await expect(
+          setCcpaOptout(true, { identifier: ID, apiKey: API_KEY, getSignature }),
+        ).resolves.toBe(true);
+
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+        expect(ccpaWrites(fetchMock).map((body) => body.ccpa_optout)).toEqual([true]);
+      });
+    });
   });
 
   describe('ccpa_optout (TRUST-2591)', () => {

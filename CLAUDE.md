@@ -159,7 +159,8 @@ backend. Do not change any of these without changing all of them:
   wiped by `reset()`. Wire value = `syncOptout === true && localFlag` — always the RAW local flag.
   `universalConsent.syncOptout` is a feature gate, not the value. A setter-only change is not an
   explicit category choice and never makes a login miss write. It never touches categories or
-  fires the listener.
+  fires the listener, except that a category its write-through's category write gets back in
+  `stale_categories` takes the record's newer value locally (TRUST-3407).
 - **`NetworkService` resolves on any HTTP status** (it only rejects on transport failure), so
   `UniversalConsentService` checks non-2xx itself. Without that, a 500's error body would be parsed
   as a consent record.

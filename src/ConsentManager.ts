@@ -364,7 +364,9 @@ export function clearUserIdentifier(): void {
  *
  * Persists the flag on the device (`getCcpaOptout()` reads it back). It does NOT change any
  * category preference, does not count as a consent choice for `needsConsent()` /
- * `hasUserConsent()`, and does not fire the consent-changed listener.
+ * `hasUserConsent()`, and does not fire the consent-changed listener. One exception: when its
+ * write-through's category write comes back with `stale_categories`, those categories take the
+ * record's newer value locally and the listener fires once (TRUST-3407).
  *
  * Cross-device write-through: pass `sync` with the logged-in user's identifier and credentials and
  * the flag is written to their Universal Consent record as a CCPA-only write dated at the call,
@@ -503,7 +505,7 @@ async function sendCcpaOptout(send: {
   }
   const categoriesDecidedAt = storageService!.loadDecisionTs();
   if (send.withCategories && categoriesDecidedAt !== null) {
-    await universalConsentService!.save(
+    const categoryWrite = await universalConsentService!.save(
       currentConfig!,
       send.identifier,
       // The RAW choice: when local state is still an adopted record's signal-reconciled view,
@@ -514,6 +516,17 @@ async function sendCcpaOptout(send: {
       send.getSignature,
       categoriesDecidedAt,
     );
+    if (!opIsCurrent(send.op)) {
+      return 'not-sent';
+    }
+    await settleStaleCategories({
+      identifier: send.identifier,
+      apiKey: send.apiKey,
+      staleCategories: categoryWrite.staleCategories,
+      writtenDecisionTs: categoriesDecidedAt,
+      trackingSignal: readTrackingSignal(),
+      isCurrent: () => opIsCurrent(send.op),
+    });
     if (!opIsCurrent(send.op)) {
       return 'not-sent';
     }
@@ -540,6 +553,67 @@ async function sendCcpaOptout(send: {
   }
   await settleStaleCcpaOptout(send);
   return 'stale';
+}
+
+/**
+ * A category write came back with `stale_categories` (TRUST-3407): another device decided those
+ * categories after the written choice, and the edge kept its newer values. The record is right; this
+ * device's view is not. Read the record back and adopt the record's value for exactly those
+ * categories (the rest of the written choice stands), then tell listeners once.
+ *
+ * Always a fresh read, guarded like the CCPA settle: nothing is applied when `isCurrent()` stops
+ * holding (logout, reset, identity switch), when a newer local category choice was made meanwhile
+ * (the stored decision time is no longer `writtenDecisionTs`), or when the read fails or finds no
+ * category choice. In those cases the next re-sync adopts the record, which is newer by then.
+ */
+async function settleStaleCategories(settle: {
+  identifier: string;
+  apiKey: string;
+  staleCategories: string[];
+  writtenDecisionTs: number | null;
+  trackingSignal: ATTStatus;
+  isCurrent: () => boolean;
+}): Promise<void> {
+  if (settle.staleCategories.length === 0) {
+    return;
+  }
+  let record: UniversalConsentRecord | null;
+  try {
+    record = await universalConsentService!.get(currentConfig!, settle.identifier, settle.apiKey);
+  } catch {
+    return;
+  }
+  if (!settle.isCurrent() || !record?.consentPreferences) {
+    return;
+  }
+  const readRecordTs = recordDecisionTs(record.updatedAt);
+  if (readRecordTs !== null) {
+    storageService!.raiseUcDecisionFloor(readRecordTs);
+  }
+  const localChoice = storageService!.loadPreferences();
+  if (localChoice === null || storageService!.loadDecisionTs() !== settle.writtenDecisionTs) {
+    return;
+  }
+  const recordRaw = booleanEntries(record.consentPreferences.cookieOptions ?? {});
+  const raw = rawLocalChoice(localChoice);
+  let changed = false;
+  for (const key of settle.staleCategories) {
+    if (key in recordRaw && raw[key] !== recordRaw[key]) {
+      raw[key] = recordRaw[key]!;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return;
+  }
+  eventEmitter.emit(
+    persistReconciledChoice(
+      localChoice.isCustomised,
+      raw,
+      record.gpc || signalSuppressesNonEssential(settle.trackingSignal),
+      false,
+    ),
+  );
 }
 
 /**
@@ -1322,7 +1396,7 @@ async function syncIdentity(
 
     // Dated at the TRUE time of the local choice (TRUST-3225); the service dates an unknown one (a
     // choice stored before decision times were recorded) at the request time, as the edge would.
-    await universalConsentService!.save(
+    const written = await universalConsentService!.save(
       currentConfig!,
       identifier,
       universalPrefs,
@@ -1348,6 +1422,16 @@ async function syncIdentity(
         await flushPendingCcpaOptout();
       }
     }
+    // Another device decided some categories after this choice (TRUST-3407): the edge kept them, so
+    // local reads take the record's value for those before the call resolves.
+    await settleStaleCategories({
+      identifier,
+      apiKey,
+      staleCategories: written.staleCategories,
+      writtenDecisionTs: localDecisionTs,
+      trackingSignal,
+      isCurrent: () => identityEpoch === epochAtEntry,
+    });
   } else if (decision.kind === 'flushCcpa') {
     // The adopted record is what local state settles on; tell listeners once, before the flush.
     eventEmitter.emit(adoptedPreferences!);

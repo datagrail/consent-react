@@ -84,6 +84,11 @@ export interface UniversalConsentServiceOptions {
 export interface UniversalConsentWriteResult {
   /** The record-level fields the edge kept a newer stored value for (`stale_fields` on a 200). */
   staleFields: string[];
+  /**
+   * The categories the edge kept a newer stored value for (`stale_categories` on a 200, TRUST-3407):
+   * another device decided them after this write's `decision_ts`, so the record keeps its value.
+   */
+  staleCategories: string[];
   /** The `decision_ts` the write carried: the caller's, or the request time standing in for it. */
   decisionTs: number;
 }
@@ -377,16 +382,20 @@ export class UniversalConsentService {
         `Universal consent write failed with status ${response.status}`,
       );
     }
-    return { staleFields: parseStaleFields(response.data), decisionTs: effectiveDecisionTs };
+    return {
+      staleFields: parseStringList(response.data, 'stale_fields'),
+      staleCategories: parseStringList(response.data, 'stale_categories'),
+      decisionTs: effectiveDecisionTs,
+    };
   }
 }
 
-/** `stale_fields` from a 200 write response body, or [] when absent or unparseable. */
-function parseStaleFields(data: string): string[] {
+/** A string list (`stale_fields`, `stale_categories`) from a 200 write response body, or []. */
+function parseStringList(data: string, key: 'stale_fields' | 'stale_categories'): string[] {
   try {
-    const parsed = JSON.parse(data) as { stale_fields?: unknown } | null;
-    const fields = parsed?.stale_fields;
-    return Array.isArray(fields) ? fields.filter((f): f is string => typeof f === 'string') : [];
+    const parsed = JSON.parse(data) as Record<string, unknown> | null;
+    const list = parsed?.[key];
+    return Array.isArray(list) ? list.filter((f): f is string => typeof f === 'string') : [];
   } catch {
     return [];
   }
