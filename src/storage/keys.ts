@@ -38,9 +38,11 @@ export const STORAGE_KEYS = {
   CCPA_DECISION_TS: 'datagrail_consent_ccpa_decision_ts',
   // The latest decision time known to be on the Universal Consent record of the identity this device
   // is bound to, as unix seconds: that record's updated_at as read here, and the decision_ts of every
-  // write this device sent for it, capped at the edge's future clamp. Only a floor: the next category
-  // choice is stamped strictly after it, so a choice made in the same second as a write or read here
-  // never ties the record's updated_at and loses to it on the next re-sync (TRUST-3225). Scoped to
+  // write this device sent for it, capped at DECISION_TS_STORED_TOLERANCE_SECONDS (600 s) ahead of
+  // this clock, the latest a record time can be from a device that can write (TRUST-3461). Only a
+  // floor: the next category choice is stamped strictly after it, so a choice made in the same
+  // second as a write or read here never ties the record's updated_at and loses to it on the next
+  // re-sync (TRUST-3225). Scoped to
   // that identity, unlike CCPA_DECISION_TS: while a login is in flight it is only raised (by the new
   // identity's read and write), and once the bind succeeds it is replaced with the new identity's
   // times alone; clearUserIdentifier and reset() (clearAll) wipe it. So one identity's record times

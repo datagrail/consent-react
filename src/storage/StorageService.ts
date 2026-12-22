@@ -3,11 +3,7 @@ import { MMKV } from 'react-native-mmkv';
 import type { ConsentPreferences, ConsentConfig } from '../types';
 import { STORAGE_KEYS, CURRENT_SCHEMA_VERSION } from './keys';
 import { runMigrations } from './migrations';
-import {
-  DECISION_TS_FUTURE_TOLERANCE_SECONDS,
-  DECISION_TS_STORED_TOLERANCE_SECONDS,
-  nowSeconds,
-} from '../universal/decisionTs';
+import { DECISION_TS_STORED_TOLERANCE_SECONDS, nowSeconds } from '../universal/decisionTs';
 import { booleanEntries } from '../universal/types';
 
 /**
@@ -249,13 +245,15 @@ export class StorageService {
   /**
    * The bound (or binding) identity's record is known to hold a decision at `ts`: its updated_at was
    * read here, or this device sent it a write with that decision_ts. Raise the category-stamp floor
-   * to it, capped at the edge's future clamp (the edge stores no later time), so the next category
-   * choice is stamped after it (TRUST-3225). Never lowers the floor.
+   * to it, so the next category choice is stamped after it (TRUST-3225). Capped at
+   * DECISION_TS_STORED_TOLERANCE_SECONDS ahead of this clock: a record time can be that far ahead
+   * when this clock is behind the edge's (TRUST-3461), and no real one is further. Never lowers the
+   * floor.
    */
   raiseUcDecisionFloor(ts: number): void {
     this.raiseFloor(
       STORAGE_KEYS.UC_DECISION_FLOOR_TS,
-      Math.min(ts, nowSeconds() + DECISION_TS_FUTURE_TOLERANCE_SECONDS),
+      Math.min(ts, nowSeconds() + DECISION_TS_STORED_TOLERANCE_SECONDS),
     );
   }
 
