@@ -2341,17 +2341,71 @@ describe('ConsentManager — Universal Consent', () => {
         expect(deviceStorage().loadDecisionTs()).toBe(T0 + 2);
       });
 
-      it("the floor never exceeds the edge's future clamp, which is the latest time a record can hold", async () => {
+      it('the floor never exceeds 600 s ahead, the latest a record time can be from a device that can write', async () => {
         await boundDeviceWithChoiceAt(T0 - 100, true);
         setNow(T0);
-        deviceStorage().raiseUcDecisionFloor(T0 + 500);
+        deviceStorage().raiseUcDecisionFloor(T0 + 900);
         // ...and never lowers.
         deviceStorage().raiseUcDecisionFloor(T0 + 10);
 
-        // Floored on T0+300 (the clamp), not T0+500.
+        // Floored on T0+600 (the cap), not T0+900.
         setNow(T0 + 250);
         await rejectAll();
-        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 301);
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 601);
+      });
+    });
+
+    describe('a clock up to 600 s behind the edge (TRUST-3461)', () => {
+      // The edge clamps a stored time at its own now + 300, and rejects a write signed more than
+      // 300 s from its time. So a device that can write sees record times up to 600 s ahead.
+
+      it('a record 599 s ahead is adopted with its time, and the next choice is stamped after it and wins the next re-sync', async () => {
+        await boundDeviceWithChoiceAt(T0 - 100, true);
+        setNow(T0);
+        stubUcFetch(recordAt(T0 + 599, true));
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 599);
+
+        await rejectAll();
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 600);
+
+        const fetchMock = stubUcFetch(recordAt(T0 + 599, true));
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+        const posts = ucPosts(fetchMock);
+        expect(posts).toHaveLength(1);
+        const body = JSON.parse((posts[0][1] as { body: string }).body);
+        expect(body.decision_ts).toBe(T0 + 600);
+        expect(body.consent_preferences.cookieOptions['dg-category-marketing']).toBe(false);
+        expect(isCategoryEnabled('dg-category-marketing')).toBe(false);
+      });
+
+      it('a record exactly 600 s ahead is read', async () => {
+        await boundDeviceWithChoiceAt(T0 - 100, true);
+        setNow(T0);
+        stubUcFetch(recordAt(T0 + 600, true));
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 600);
+      });
+
+      it('a record 601 s ahead is still unknown: a bogus far-future time is not trusted', async () => {
+        await boundDeviceWithChoiceAt(T0 - 100, true);
+        setNow(T0);
+        stubUcFetch(recordAt(T0 + 601, true));
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+        expect(deviceStorage().loadDecisionTs()).toBeNull();
+
+        await rejectAll();
+        expect(deviceStorage().loadDecisionTs()).toBe(T0);
+      });
+
+      it('a signal-only record 500 s ahead floors the next category choice after it', async () => {
+        await boundDeviceWithChoiceAt(T0 - 100, true, gatedConfig());
+        setNow(T0);
+        stubUcFetch(found({ consent_preferences: null, updated_at: iso(T0 + 500) }));
+        await setUserIdentifier(ID, { apiKey: API_KEY, getSignature });
+
+        await rejectAll();
+        expect(deviceStorage().loadDecisionTs()).toBe(T0 + 501);
       });
     });
   });
